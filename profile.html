@@ -57,6 +57,18 @@
   let profile,achievements=[],filter='all',avatarUrl='',shared=false,lecturers=[];
   const card=$('editCard');
   const recommendationForm=$('recommendationForm');
+  function isMissingRecommendationSchema(error){
+    return !!error && (
+      error.code==='PGRST202' || error.code==='PGRST205' || error.code==='42P01' ||
+      /could not find the (?:table|function).*recommendation|relation .*recommendation_.* does not exist|function .*get_recommendation_lecturers.* does not exist/i.test(error.message || '')
+    );
+  }
+  function showRecommendationSetupMessage(){
+    $('recommendationSubmit').disabled=true;
+    $('recommendationHelp').textContent='Recommendation requests are not set up in this Supabase project yet. In Supabase Dashboard → SQL Editor, run supabase/migrations/20261111000000_recommendation_requests.sql, then reload this page. If you already ran it, refresh the PostgREST schema cache and reload.';
+    $('recommendationHelp').className='notice error';
+    $('recommendationList').innerHTML='<p class="sub">Recommendation requests are unavailable until the schema is configured.</p>';
+  }
   function fill(){
     $('fn').value=profile.full_name||'';$('fp').value=profile.program||'';$('fi').value=profile.institution||'';
     $('fy').value=profile.study_year||'';$('fa').value=profile.about||'';
@@ -102,15 +114,16 @@
     const select=$('recommendationLecturer');
     const {data,error}=await VY.getClient().rpc('get_recommendation_lecturers');
     if(error){
-      if(error.code!=='PGRST202')throw error;
-      lecturers=[];
-      select.innerHTML='<option value="" selected disabled>Lecturer list unavailable</option>';
-      $('recommendationRecipient').value='institution';
-      $('recommendationRecipient').querySelector('option[value="lecturer"]').disabled=true;
-      $('recommendationLecturerField').hidden=true;
-      $('recommendationHelp').textContent='Lecturer requests are temporarily unavailable because the recommendation database migration is missing or its schema cache is stale. Apply supabase/migrations/20261111000000_recommendation_requests.sql in the Supabase SQL Editor, then reload this page.';
-      $('recommendationHelp').className='notice error';
-      return;
+      if(isMissingRecommendationSchema(error)){
+        lecturers=[];
+        select.innerHTML='<option value="" selected disabled>Lecturer list unavailable</option>';
+        $('recommendationRecipient').value='institution';
+        $('recommendationRecipient').querySelector('option[value="lecturer"]').disabled=true;
+        $('recommendationLecturerField').hidden=true;
+        showRecommendationSetupMessage();
+        return;
+      }
+      throw error;
     }
     lecturers=data||[];
     select.innerHTML=lecturers.length
@@ -172,8 +185,14 @@
     }else{
       const auth=await VY.requireUser(['student']);
       profile=auth.profile;achievements=await VY.getAchievements();
-      await loadRecommendationLecturers();
-      await loadRecommendationRequests();
+      try { await loadRecommendationLecturers(); } catch (error) {
+        if (isMissingRecommendationSchema(error)) { showRecommendationSetupMessage(); }
+        else { throw error; }
+      }
+      try { await loadRecommendationRequests(); } catch (error) {
+        if (isMissingRecommendationSchema(error)) { showRecommendationSetupMessage(); }
+        else { throw error; }
+      }
       const {data:share,error:shareError}=await auth.db.from('profile_share_tokens').select('token').eq('user_id',auth.authUser.id).single();
       if(shareError)throw shareError;
       profile.share_token=share.token;
